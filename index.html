@@ -219,7 +219,7 @@
     <h1>システム名</h1>
     <p>メイクの気づかれやすさをチェックします</p>
     <button class="btn" id="startBtn">写真を撮る</button>
-    <p class="version">ver.7（判定モデルの暫定版）</p>
+    <p class="version">ver.8（目元を涙袋に変更）</p>
   </section>
 
   <!-- ②③ カメラ画面（顔の位置合わせつき） -->
@@ -264,7 +264,7 @@
       </div>
       <div class="part">
         <div class="part-imgs" id="eyeImgs"></div>
-        <div class="part-text"><b>目元 <span class="pct" id="eyePct"></span></b><span class="part-note" id="eyeNote"></span></div>
+        <div class="part-text"><b>涙袋 <span class="pct" id="eyePct"></span></b><span class="part-note" id="eyeNote"></span></div>
       </div>
     </div>
     <div class="advice" id="advice"></div>
@@ -472,13 +472,13 @@
       return "OK";
     }
 
-    // ---------- 肌・唇・眉・目元の切り出しと判定 ----------
+    // ---------- 肌・唇・眉・涙袋の切り出しと判定 ----------
     // MediaPipeの点の番号（顔のどこの点か）。学習に使ったPythonのコードと同じ番号
     const LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185];
     const BROW_R = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
     const BROW_L = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276];
-    const LID_R = [33, 246, 161, 160, 159, 158, 157, 173, 133, 55, 65, 52, 53, 46];      // まぶた（目の上〜眉の下）
-    const LID_L = [263, 466, 388, 387, 386, 385, 384, 398, 362, 285, 295, 282, 283, 276];
+    const UNDER_R = [33, 7, 163, 144, 145, 153, 154, 155, 133, 244, 233, 232, 231, 230, 229, 228, 31, 226];   // 涙袋（下まぶた〜その下）
+    const UNDER_L = [263, 249, 390, 373, 374, 380, 381, 382, 362, 464, 453, 452, 451, 450, 449, 448, 261, 446];
     const CHEEK_R = 50, CHEEK_L = 280;
 
     // 判定モデル（Pythonで学習して model.json に書き出したもの）
@@ -488,7 +488,7 @@
       .then((m) => { MODEL = m; console.log("判定モデルの読み込みOK", m.version); })
       .catch((e) => console.log("判定モデルを読み込めませんでした", e));
 
-    // 今回の予備実験では、眉と目元は段階を上げても「あり」の割合が増えなかったので、
+    // 今回の予備実験では、眉と涙袋は段階を上げても「あり」の割合が増えなかったので、
     // 学習モデルは使わず、実験で出た割合（メイクなしの画像と同じくらい）をそのまま表示する
     const FIXED = { brow: 0.16, eye: 0.22 };
 
@@ -521,7 +521,7 @@
     }
 
     // 部分を切り出して、表示用の画像と、色の数値（L*a*b*）の一覧を返す
-    // shapes: 合わせて切り出す形のリスト / cut: 切り抜いた中から除く形（まぶたから眉を除くとき）
+    // shapes: 合わせて切り出す形のリスト / cut: 切り抜いた中から除く形（使うときだけ）
     function cropRegion(lm, shapes, cut) {
       const W = canvas.width, H = canvas.height;
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -594,7 +594,7 @@
       skin: "肌の色が明るく・均一に見えると気づかれやすくなります。ファンデーションは自分の肌より明るすぎない色を選び、薄く重ねてみましょう。",
       lip: "唇の色が鮮やかだと気づかれやすくなります。色つきリップは控えめな色にするか、ティッシュで軽くおさえてみましょう。",
       brow: "眉は今回の実験では気づかれにくい部位でした。",
-      eye: "目元は今回の実験では気づかれにくい部位でした。"
+      eye: "涙袋は今回の実験では気づかれにくい部位でした。"
     };
 
     // 結果画面に、切り出した部分と判定結果を並べる
@@ -615,8 +615,8 @@
       const cheekL = cropRegion(lm, [{ circle: CHEEK_L, r }]);
       const browR = cropRegion(lm, [{ ids: BROW_R }]);
       const browL = cropRegion(lm, [{ ids: BROW_L }]);
-      const lidR = cropRegion(lm, [{ ids: LID_R }], [{ ids: BROW_R }]);
-      const lidL = cropRegion(lm, [{ ids: LID_L }], [{ ids: BROW_L }]);
+      const undR = cropRegion(lm, [{ ids: UNDER_R }]);
+      const undL = cropRegion(lm, [{ ids: UNDER_L }]);
       const lip = cropRegion(lm, [{ ids: LIPS }]);
 
       // 写真は鏡のように表示しているので、画面の左に「左」、右に「右」が来るように並べる
@@ -625,19 +625,19 @@
       addThumb(document.getElementById("lipImgs"), lip.canvas, "唇", true);
       addThumb(document.getElementById("browImgs"), browL.canvas, "左眉");
       addThumb(document.getElementById("browImgs"), browR.canvas, "右眉");
-      addThumb(document.getElementById("eyeImgs"), lidL.canvas, "左まぶた");
-      addThumb(document.getElementById("eyeImgs"), lidR.canvas, "右まぶた");
+      addThumb(document.getElementById("eyeImgs"), undL.canvas, "左涙袋");
+      addThumb(document.getElementById("eyeImgs"), undR.canvas, "右涙袋");
 
       // 特徴量（学習のときと同じ計算）
       const ch = stats(cheekR.labs.concat(cheekL.labs));
       const li = stats(lip.labs);
       const br = stats(browR.labs.concat(browL.labs));
-      const ld = stats(lidR.labs.concat(lidL.labs));
+      const ud = stats(undR.labs.concat(undL.labs));
       const feat = {
         cheek_L: ch.L, cheek_a: ch.a, cheek_b: ch.b, cheek_Lsd: ch.Lsd,
         lip_da: li.a - ch.a, lip_dL: li.L - ch.L, lip_C: Math.hypot(li.a, li.b),
         brow_dL: ch.L - br.L, brow_Lsd: br.Lsd,
-        lid_dL: ch.L - ld.L, lid_dL10: ch.L - ld.L10
+        under_dL: ch.L - ud.L, under_dL10: ch.L - ud.L10, under_Lsd: ud.Lsd
       };
       console.log("特徴量", feat);
 
