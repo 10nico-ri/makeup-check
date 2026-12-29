@@ -116,6 +116,48 @@
       font-weight: bold;
       margin: 0;
     }
+    .parts {
+      width: 100%;
+      max-width: 360px;
+      background: white;
+      border-radius: 12px;
+      padding: 8px 14px;
+      box-sizing: border-box;
+    }
+    .part {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid #eee;
+    }
+    .part:last-child {
+      border-bottom: none;
+    }
+    .part-imgs {
+      display: flex;
+      gap: 4px;
+      width: 120px;
+      flex-shrink: 0;
+      flex-direction: row-reverse; /* 写真と同じ左右の向きにする */
+    }
+    .part-imgs canvas {
+      height: 40px;
+      width: auto;
+      max-width: 58px;
+      border-radius: 6px;
+      background: #eee;
+      transform: scaleX(-1);
+    }
+    .part-text {
+      display: flex;
+      flex-direction: column;
+      font-size: 14px;
+    }
+    .part-note {
+      color: #888;
+      font-size: 12px;
+    }
   </style>
 </head>
 <body>
@@ -151,6 +193,20 @@
       <div class="score-box">
         <p>バレ度</p>
         <p class="score">35%</p>
+      </div>
+    </div>
+    <div class="parts">
+      <div class="part">
+        <div class="part-imgs" id="skinImgs"></div>
+        <div class="part-text"><b>肌</b><span class="part-note" id="skinNote">判定は準備中</span></div>
+      </div>
+      <div class="part">
+        <div class="part-imgs" id="browImgs"></div>
+        <div class="part-text"><b>眉</b><span class="part-note" id="browNote">判定は準備中</span></div>
+      </div>
+      <div class="part">
+        <div class="part-imgs" id="lipImgs"></div>
+        <div class="part-text"><b>唇</b><span class="part-note" id="lipNote">判定は準備中</span></div>
       </div>
     </div>
     <button class="btn" id="backBtn">ホームに戻る</button>
@@ -356,6 +412,83 @@
       return "OK";
     }
 
+    // ---------- 肌・眉・唇の切り出し ----------
+    // MediaPipeの点の番号（顔のどこの点か）
+    const LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185];
+    const BROW_R = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];      // 本人の右眉（写真では左）
+    const BROW_L = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276]; // 本人の左眉（写真では右）
+    const CHEEK_R = 50, CHEEK_L = 280; // ほおの中心の点
+
+    // 写真から、点で囲んだ部分（またはほおの円）だけを切り出して、小さいキャンバスに描く
+    // 戻り値：{ canvas: 切り出した画像, mean: [R, G, B] の平均 }
+    function cropRegion(lm, shape) {
+      const W = canvas.width, H = canvas.height;
+      let pts;
+      if (shape.circle !== undefined) {
+        const c = lm[shape.circle];
+        const r = shape.r;
+        pts = [{ x: c.x * W - r, y: c.y * H - r }, { x: c.x * W + r, y: c.y * H + r }];
+      } else {
+        pts = shape.ids.map((i) => ({ x: lm[i].x * W, y: lm[i].y * H }));
+      }
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const q of pts) {
+        minX = Math.min(minX, q.x); minY = Math.min(minY, q.y);
+        maxX = Math.max(maxX, q.x); maxY = Math.max(maxY, q.y);
+      }
+      const bx = Math.floor(minX), by = Math.floor(minY);
+      const bw = Math.max(1, Math.ceil(maxX - minX)), bh = Math.max(1, Math.ceil(maxY - minY));
+
+      const out = document.createElement("canvas");
+      out.width = bw; out.height = bh;
+      const c = out.getContext("2d");
+      c.beginPath();
+      if (shape.circle !== undefined) {
+        c.arc(bw / 2, bh / 2, shape.r, 0, Math.PI * 2);
+      } else {
+        pts.forEach((q, k) => (k === 0 ? c.moveTo(q.x - bx, q.y - by) : c.lineTo(q.x - bx, q.y - by)));
+        c.closePath();
+      }
+      c.clip(); // 囲んだ内側だけ描けるようにする
+      c.drawImage(canvas, -bx, -by);
+
+      // 内側のピクセルの色の平均（あとで判定に使う）
+      const data = c.getImageData(0, 0, bw, bh).data;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] > 0) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+      }
+      const mean = n ? [r / n, g / n, b / n].map(Math.round) : [0, 0, 0];
+      return { canvas: out, mean };
+    }
+
+    // 結果画面に、切り出した部分を並べる
+    function showParts(lm) {
+      const boxes = ["skinImgs", "browImgs", "lipImgs"].map((id) => document.getElementById(id));
+      boxes.forEach((b) => (b.innerHTML = ""));
+      if (!lm) {
+        ["skinNote", "browNote", "lipNote"].forEach((id) => (document.getElementById(id).textContent = "顔が見つかりませんでした"));
+        return;
+      }
+      const W = canvas.width;
+      const faceW = Math.abs(lm[454].x - lm[234].x) * W; // 顔の横幅（ピクセル）
+      const r = faceW * 0.08; // ほおの円の半径
+
+      const skin = [cropRegion(lm, { circle: CHEEK_R, r }), cropRegion(lm, { circle: CHEEK_L, r })];
+      const brow = [cropRegion(lm, { ids: BROW_R }), cropRegion(lm, { ids: BROW_L })];
+      const lip = [cropRegion(lm, { ids: LIPS })];
+
+      skin.forEach((x) => boxes[0].appendChild(x.canvas));
+      brow.forEach((x) => boxes[1].appendChild(x.canvas));
+      lip.forEach((x) => boxes[2].appendChild(x.canvas));
+
+      // 今は色の平均を表示するだけ（判定はあとで作る）
+      const fmt = (m) => `色の平均 R${m[0]} G${m[1]} B${m[2]}`;
+      document.getElementById("skinNote").textContent = fmt(skin[0].mean);
+      document.getElementById("browNote").textContent = fmt(brow[0].mean);
+      document.getElementById("lipNote").textContent = fmt(lip[0].mean);
+    }
+
     // ① 「写真を撮る」→ ② カメラ画面
     document.getElementById("startBtn").addEventListener("click", () => {
       showScreen("camera");
@@ -370,9 +503,9 @@
       const ctx = canvas.getContext("2d");
       ctx.drawImage(video, 0, 0); // 判定に使うので、反転させずにそのまま保存
       photo.src = canvas.toDataURL("image/jpeg");
-      const landmarksAtShot = lastLandmarks; // 撮った瞬間の顔の点（次のステップで使う）
-      console.log("撮影しました。顔の点の数：", landmarksAtShot ? landmarksAtShot.length : 0);
+      const landmarksAtShot = lastLandmarks; // 撮った瞬間の顔の点
       stopCamera();
+      showParts(landmarksAtShot);
 
       showScreen("loading");
       setTimeout(() => {
