@@ -87,6 +87,12 @@
     .camera-msg.ok {
       color: #2e9e4a;
     }
+    .debug {
+      font-size: 11px;
+      color: #999;
+      margin: 0;
+      font-family: monospace;
+    }
 
     /* ⑤ 結果画面 */
     .result-top {
@@ -128,6 +134,7 @@
       <div class="guide" id="guide"></div>
     </div>
     <p class="camera-msg" id="cameraMsg">カメラを起動しています…</p>
+    <p class="debug" id="debug"></p>
     <button class="btn" id="shutterBtn" disabled>撮影する</button>
     <button class="btn sub" id="cancelBtn">やめる</button>
   </section>
@@ -164,6 +171,9 @@
     const guide = document.getElementById("guide");
     const cameraMsg = document.getElementById("cameraMsg");
     const shutterBtn = document.getElementById("shutterBtn");
+    const debug = document.getElementById("debug");
+    const cameraBox = document.querySelector(".camera-box");
+    const SHOW_DEBUG = true; // 調整が終わったら false にすると数字が消える
 
     let stream = null;          // カメラの映像
     let faceLandmarker = null;  // MediaPipeの顔検出
@@ -257,6 +267,7 @@
       }
       shutterBtn.disabled = true;
       setMsg("");
+      debug.textContent = "";
     }
 
     // 顔の位置をくり返しチェックする
@@ -280,44 +291,67 @@
       requestAnimationFrame(checkLoop);
     }
 
+    // カメラの映像の位置（0〜1）を、画面の枠の中の位置（0〜1）に変換する
+    // （映像は枠いっぱいに拡大して、はみ出た部分が切れているため）
+    function toBox(pt) {
+      const vw = video.videoWidth, vh = video.videoHeight;
+      const bw = cameraBox.clientWidth, bh = cameraBox.clientHeight;
+      const scale = Math.max(bw / vw, bh / vh);
+      const dw = vw * scale, dh = vh * scale;
+      return {
+        x: (pt.x * dw - (dw - bw) / 2) / bw,
+        y: (pt.y * dh - (dh - bh) / 2) / bh
+      };
+    }
+
     // 顔の位置・大きさ・向きを判定して、メッセージを返す（OKなら "OK"）
     function judgePosition(result) {
       if (!result.faceLandmarks || result.faceLandmarks.length === 0) {
         lastLandmarks = null;
+        if (SHOW_DEBUG) debug.textContent = "顔なし";
         return "顔が見つかりません。点線の中に顔を入れてください";
       }
       const p = result.faceLandmarks[0]; // 顔の478個の点（0〜1の割合で表された位置）
       lastLandmarks = p;
 
-      // 顔を囲む四角
+      // 顔を囲む四角（画面の枠の中での位置）
       let minX = 1, maxX = 0, minY = 1, maxY = 0;
-      for (const pt of p) {
+      for (const raw of p) {
+        const pt = toBox(raw);
         minX = Math.min(minX, pt.x); maxX = Math.max(maxX, pt.x);
         minY = Math.min(minY, pt.y); maxY = Math.max(maxY, pt.y);
       }
-      const faceH = maxY - minY;          // 顔の高さ（画面の高さに対する割合）
+      const faceH = maxY - minY;          // 顔の高さ（枠の高さに対する割合）
       const centerX = (minX + maxX) / 2;  // 顔の真ん中
       const centerY = (minY + maxY) / 2;
 
-      // 1. 大きさ（近すぎ・遠すぎ）
-      if (faceH < 0.36) return "もう少し近づいてください";
-      if (faceH > 0.58) return "もう少し離れてください";
-
-      // 2. 位置（点線の真ん中に来ているか）
-      if (Math.abs(centerX - 0.5) > 0.08) return "顔を左右の真ん中に合わせてください";
-      if (centerY < 0.39) return "顔をもう少し下にずらしてください";
-      if (centerY > 0.55) return "顔をもう少し上にずらしてください";
-
-      // 3. 傾き（両目の外側を結んだ線が水平か）
+      // 傾き（両目の外側を結んだ線が水平か）
       const eyeR = p[33], eyeL = p[263];
       const tilt = Math.atan2(eyeL.y - eyeR.y, eyeL.x - eyeR.x) * 180 / Math.PI;
-      if (Math.abs(tilt) > 8) return "顔をまっすぐにしてください（首をかしげない）";
 
-      // 4. 向き（鼻が顔の左右の真ん中にあるか）
+      // 向き（鼻が顔の左右の真ん中にあるか）
       const cheekR = p[234], cheekL = p[454], nose = p[1];
       const faceW = Math.abs(cheekL.x - cheekR.x);
       const turn = (nose.x - (cheekL.x + cheekR.x) / 2) / faceW;
-      if (Math.abs(turn) > 0.08) return "正面を向いてください";
+
+      if (SHOW_DEBUG) {
+        debug.textContent = `高さ${faceH.toFixed(2)} 横${centerX.toFixed(2)} 縦${centerY.toFixed(2)} 傾き${tilt.toFixed(0)} 向き${turn.toFixed(2)}`;
+      }
+
+      // 1. 大きさ（点線の楕円の高さは枠の0.55）
+      if (faceH < 0.30) return "もう少し近づいてください";
+      if (faceH > 0.62) return "もう少し離れてください";
+
+      // 2. 位置（楕円の中心は 横0.5・縦0.47 あたり）
+      if (Math.abs(centerX - 0.5) > 0.10) return "顔を左右の真ん中に合わせてください";
+      if (centerY < 0.35) return "顔をもう少し下にずらしてください";
+      if (centerY > 0.60) return "顔をもう少し上にずらしてください";
+
+      // 3. 傾き
+      if (Math.abs(tilt) > 10) return "顔をまっすぐにしてください（首をかしげない）";
+
+      // 4. 向き
+      if (Math.abs(turn) > 0.12) return "正面を向いてください";
 
       return "OK";
     }
