@@ -141,19 +141,35 @@
     }
     .part-imgs {
       display: flex;
-      gap: 4px;
-      width: 120px;
+      gap: 6px;
+      width: 140px;
       flex-shrink: 0;
-      flex-direction: row-reverse; /* 写真と同じ左右の向きにする */
+      justify-content: center;
     }
-    .part-imgs canvas {
-      width: auto;
-      height: auto;
-      max-height: 40px;
-      max-width: 58px;
-      border-radius: 6px;
+    .thumb {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      font-size: 11px;
+      color: #888;
+    }
+    .thumb-box {
+      width: 64px;
+      height: 46px;
       background: #eee;
-      transform: scaleX(-1);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .thumb.wide .thumb-box {
+      width: 134px;
+    }
+    .thumb-box canvas {
+      width: 100%;
+      height: 100%;
+      object-fit: contain; /* 枠に合わせて、縦横の比率はそのまま */
+      transform: scaleX(-1); /* 写真と同じ左右の向きにする */
+      display: block;
     }
     .part-text {
       display: flex;
@@ -173,7 +189,7 @@
     <h1>システム名</h1>
     <p>メイクの気づかれやすさをチェックします</p>
     <button class="btn" id="startBtn">写真を撮る</button>
-    <p class="version">ver.5（切り出しの表示を修正）</p>
+    <p class="version">ver.6（頬と眉を左右に分けて表示）</p>
   </section>
 
   <!-- ②③ カメラ画面（顔の位置合わせつき） -->
@@ -469,6 +485,20 @@
       return { canvas: out, mean };
     }
 
+    // 切り出した画像を、同じ大きさの枠に入れて並べる
+    function addThumb(box, part, label, wide) {
+      const t = document.createElement("div");
+      t.className = "thumb" + (wide ? " wide" : "");
+      const b = document.createElement("div");
+      b.className = "thumb-box";
+      b.appendChild(part.canvas);
+      const cap = document.createElement("span");
+      cap.textContent = label;
+      t.appendChild(b);
+      t.appendChild(cap);
+      box.appendChild(t);
+    }
+
     // 結果画面に、切り出した部分を並べる
     function showParts(lm) {
       const boxes = ["skinImgs", "browImgs", "lipImgs"].map((id) => document.getElementById(id));
@@ -479,21 +509,25 @@
       }
       const W = canvas.width;
       const faceW = Math.abs(lm[454].x - lm[234].x) * W; // 顔の横幅（ピクセル）
-      const r = faceW * 0.065; // ほおの円の半径（髪が入らない大きさ）
+      const r = faceW * 0.075; // ほおの円の半径
 
       const skin = [cropRegion(lm, { circle: CHEEK_R, r }), cropRegion(lm, { circle: CHEEK_L, r })];
       const brow = [cropRegion(lm, { ids: BROW_R }), cropRegion(lm, { ids: BROW_L })];
       const lip = [cropRegion(lm, { ids: LIPS })];
 
-      skin.forEach((x) => boxes[0].appendChild(x.canvas));
-      brow.forEach((x) => boxes[1].appendChild(x.canvas));
-      lip.forEach((x) => boxes[2].appendChild(x.canvas));
+      // 写真は鏡のように表示しているので、画面の左に「左」、右に「右」が来るように並べる
+      addThumb(boxes[0], skin[1], "左頬");
+      addThumb(boxes[0], skin[0], "右頬");
+      addThumb(boxes[1], brow[1], "左眉");
+      addThumb(boxes[1], brow[0], "右眉");
+      addThumb(boxes[2], lip[0], "唇", true);
 
       // 今は色の平均を表示するだけ（判定はあとで作る）
+      const avg = (list) => [0, 1, 2].map((k) => Math.round(list.reduce((t, x) => t + x.mean[k], 0) / list.length));
       const fmt = (m) => `色の平均 R${m[0]} G${m[1]} B${m[2]}`;
-      document.getElementById("skinNote").textContent = fmt(skin[0].mean);
-      document.getElementById("browNote").textContent = fmt(brow[0].mean);
-      document.getElementById("lipNote").textContent = fmt(lip[0].mean);
+      document.getElementById("skinNote").textContent = fmt(avg(skin));
+      document.getElementById("browNote").textContent = fmt(avg(brow));
+      document.getElementById("lipNote").textContent = fmt(avg(lip));
     }
 
     // ① 「写真を撮る」→ ② カメラ画面
