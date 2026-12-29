@@ -176,6 +176,36 @@
       flex-direction: column;
       font-size: 14px;
     }
+    .pct {
+      font-weight: bold;
+      margin-left: 4px;
+    }
+    .score-note {
+      font-size: 13px;
+      color: #666;
+      margin: 4px 0 0;
+    }
+    .advice {
+      width: 100%;
+      max-width: 360px;
+      background: #fff8e1;
+      border-radius: 12px;
+      padding: 12px 14px;
+      box-sizing: border-box;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .advice b {
+      display: block;
+      margin-bottom: 4px;
+    }
+    .model-note {
+      font-size: 11px;
+      color: #999;
+      margin: 0;
+      max-width: 360px;
+      text-align: center;
+    }
     .part-note {
       color: #888;
       font-size: 12px;
@@ -189,7 +219,7 @@
     <h1>システム名</h1>
     <p>メイクの気づかれやすさをチェックします</p>
     <button class="btn" id="startBtn">写真を撮る</button>
-    <p class="version">ver.6（頬と眉を左右に分けて表示）</p>
+    <p class="version">ver.7（判定モデルの暫定版）</p>
   </section>
 
   <!-- ②③ カメラ画面（顔の位置合わせつき） -->
@@ -215,23 +245,30 @@
       <img id="photo" alt="撮った写真">
       <div class="score-box">
         <p>バレ度</p>
-        <p class="score">35%</p>
+        <p class="score" id="score">--%</p>
+        <p class="score-note" id="scoreNote"></p>
       </div>
     </div>
     <div class="parts">
       <div class="part">
         <div class="part-imgs" id="skinImgs"></div>
-        <div class="part-text"><b>肌</b><span class="part-note" id="skinNote">判定は準備中</span></div>
-      </div>
-      <div class="part">
-        <div class="part-imgs" id="browImgs"></div>
-        <div class="part-text"><b>眉</b><span class="part-note" id="browNote">判定は準備中</span></div>
+        <div class="part-text"><b>肌 <span class="pct" id="skinPct"></span></b><span class="part-note" id="skinNote"></span></div>
       </div>
       <div class="part">
         <div class="part-imgs" id="lipImgs"></div>
-        <div class="part-text"><b>唇</b><span class="part-note" id="lipNote">判定は準備中</span></div>
+        <div class="part-text"><b>唇 <span class="pct" id="lipPct"></span></b><span class="part-note" id="lipNote"></span></div>
+      </div>
+      <div class="part">
+        <div class="part-imgs" id="browImgs"></div>
+        <div class="part-text"><b>眉 <span class="pct" id="browPct"></span></b><span class="part-note" id="browNote"></span></div>
+      </div>
+      <div class="part">
+        <div class="part-imgs" id="eyeImgs"></div>
+        <div class="part-text"><b>目元 <span class="pct" id="eyePct"></span></b><span class="part-note" id="eyeNote"></span></div>
       </div>
     </div>
+    <div class="advice" id="advice"></div>
+    <p class="model-note" id="modelNote"></p>
     <button class="btn" id="backBtn">ホームに戻る</button>
   </section>
 
@@ -435,63 +472,111 @@
       return "OK";
     }
 
-    // ---------- 肌・眉・唇の切り出し ----------
-    // MediaPipeの点の番号（顔のどこの点か）
+    // ---------- 肌・唇・眉・目元の切り出しと判定 ----------
+    // MediaPipeの点の番号（顔のどこの点か）。学習に使ったPythonのコードと同じ番号
     const LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185];
-    const BROW_R = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];      // 本人の右眉（写真では左）
-    const BROW_L = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276]; // 本人の左眉（写真では右）
-    const CHEEK_R = 50, CHEEK_L = 280; // ほおの中心の点
+    const BROW_R = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46];
+    const BROW_L = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276];
+    const LID_R = [33, 246, 161, 160, 159, 158, 157, 173, 133, 55, 65, 52, 53, 46];      // まぶた（目の上〜眉の下）
+    const LID_L = [263, 466, 388, 387, 386, 385, 384, 398, 362, 285, 295, 282, 283, 276];
+    const CHEEK_R = 50, CHEEK_L = 280;
 
-    // 写真から、点で囲んだ部分（またはほおの円）だけを切り出して、小さいキャンバスに描く
-    // 戻り値：{ canvas: 切り出した画像, mean: [R, G, B] の平均 }
-    function cropRegion(lm, shape) {
+    // 判定モデル（Pythonで学習して model.json に書き出したもの）
+    let MODEL = null;
+    fetch("model.json?t=" + Date.now())
+      .then((r) => r.json())
+      .then((m) => { MODEL = m; console.log("判定モデルの読み込みOK", m.version); })
+      .catch((e) => console.log("判定モデルを読み込めませんでした", e));
+
+    // 今回の予備実験では、眉と目元は段階を上げても「あり」の割合が増えなかったので、
+    // 学習モデルは使わず、実験で出た割合（メイクなしの画像と同じくらい）をそのまま表示する
+    const FIXED = { brow: 0.16, eye: 0.22 };
+
+    // RGB（0〜255）を、人の見え方に近い色の数値 L*a*b* に変える（Pythonと同じ式）
+    function toLab(r, g, b) {
+      const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+      const R = lin(r), G = lin(g), B = lin(b);
+      const X = (0.4124564 * R + 0.3575761 * G + 0.1804375 * B) / 0.95047;
+      const Y = (0.2126729 * R + 0.7151522 * G + 0.0721750 * B);
+      const Z = (0.0193339 * R + 0.1191920 * G + 0.9503041 * B) / 1.08883;
+      const f = (t) => (t > Math.pow(6 / 29, 3) ? Math.cbrt(t) : t / (3 * Math.pow(6 / 29, 2)) + 4 / 29);
+      const fx = f(X), fy = f(Y), fz = f(Z);
+      return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+    }
+
+    // 点で囲んだ部分（または円）の形を、キャンバスの上でなぞる
+    function tracePath(c, lm, shape, ox, oy) {
       const W = canvas.width, H = canvas.height;
-      let pts;
+      c.beginPath();
       if (shape.circle !== undefined) {
-        const c = lm[shape.circle];
-        const r = shape.r;
-        pts = [{ x: c.x * W - r, y: c.y * H - r }, { x: c.x * W + r, y: c.y * H + r }];
+        const p = lm[shape.circle];
+        c.arc(p.x * W - ox, p.y * H - oy, shape.r, 0, Math.PI * 2);
       } else {
-        pts = shape.ids.map((i) => ({ x: lm[i].x * W, y: lm[i].y * H }));
+        shape.ids.forEach((i, k) => {
+          const x = lm[i].x * W - ox, y = lm[i].y * H - oy;
+          k === 0 ? c.moveTo(x, y) : c.lineTo(x, y);
+        });
+        c.closePath();
       }
+    }
+
+    // 部分を切り出して、表示用の画像と、色の数値（L*a*b*）の一覧を返す
+    // shapes: 合わせて切り出す形のリスト / cut: 切り抜いた中から除く形（まぶたから眉を除くとき）
+    function cropRegion(lm, shapes, cut) {
+      const W = canvas.width, H = canvas.height;
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const q of pts) {
-        minX = Math.min(minX, q.x); minY = Math.min(minY, q.y);
-        maxX = Math.max(maxX, q.x); maxY = Math.max(maxY, q.y);
+      for (const sh of shapes) {
+        const pts = sh.circle !== undefined
+          ? [{ x: lm[sh.circle].x * W - sh.r, y: lm[sh.circle].y * H - sh.r }, { x: lm[sh.circle].x * W + sh.r, y: lm[sh.circle].y * H + sh.r }]
+          : sh.ids.map((i) => ({ x: lm[i].x * W, y: lm[i].y * H }));
+        for (const q of pts) { minX = Math.min(minX, q.x); minY = Math.min(minY, q.y); maxX = Math.max(maxX, q.x); maxY = Math.max(maxY, q.y); }
       }
       const bx = Math.floor(minX), by = Math.floor(minY);
       const bw = Math.max(1, Math.ceil(maxX - minX)), bh = Math.max(1, Math.ceil(maxY - minY));
-
       const out = document.createElement("canvas");
       out.width = bw; out.height = bh;
       const c = out.getContext("2d");
-      c.beginPath();
-      if (shape.circle !== undefined) {
-        c.arc(bw / 2, bh / 2, shape.r, 0, Math.PI * 2);
-      } else {
-        pts.forEach((q, k) => (k === 0 ? c.moveTo(q.x - bx, q.y - by) : c.lineTo(q.x - bx, q.y - by)));
-        c.closePath();
+      for (const sh of shapes) {
+        c.save(); tracePath(c, lm, sh, bx, by); c.clip(); c.drawImage(canvas, -bx, -by); c.restore();
       }
-      c.clip(); // 囲んだ内側だけ描けるようにする
-      c.drawImage(canvas, -bx, -by);
-
-      // 内側のピクセルの色の平均（あとで判定に使う）
+      if (cut) {
+        c.globalCompositeOperation = "destination-out";
+        for (const sh of cut) { tracePath(c, lm, sh, bx, by); c.fill(); }
+        c.globalCompositeOperation = "source-over";
+      }
       const data = c.getImageData(0, 0, bw, bh).data;
-      let r = 0, g = 0, b = 0, n = 0;
+      const labs = [];
       for (let i = 0; i < data.length; i += 4) {
-        if (data[i + 3] > 0) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+        if (data[i + 3] > 127) labs.push(toLab(data[i], data[i + 1], data[i + 2]));
       }
-      const mean = n ? [r / n, g / n, b / n].map(Math.round) : [0, 0, 0];
-      return { canvas: out, mean };
+      return { canvas: out, labs };
     }
 
-    // 切り出した画像を、同じ大きさの枠に入れて並べる
-    function addThumb(box, part, label, wide) {
+    // 色の数値の一覧から、平均・ばらつき・暗いほう10%の値を出す
+    function stats(labs) {
+      const n = labs.length || 1;
+      const mean = [0, 1, 2].map((k) => labs.reduce((t, v) => t + v[k], 0) / n);
+      const sd = Math.sqrt(labs.reduce((t, v) => t + (v[0] - mean[0]) ** 2, 0) / n);
+      const Ls = labs.map((v) => v[0]).sort((a, b) => a - b);
+      const p10 = Ls.length ? Ls[Math.floor(0.1 * (Ls.length - 1))] : 0;
+      return { L: mean[0], a: mean[1], b: mean[2], Lsd: sd, L10: p10 };
+    }
+
+    // 特徴量からモデルで確率（0〜1）を出す
+    function predict(model, feat) {
+      let z = model.intercept;
+      model.features.forEach((name, k) => {
+        z += model.coef[k] * (feat[name] - model.mean[k]) / model.scale[k];
+      });
+      return 1 / (1 + Math.exp(-z));
+    }
+
+    function addThumb(box, canvasEl, label, wide) {
       const t = document.createElement("div");
       t.className = "thumb" + (wide ? " wide" : "");
       const b = document.createElement("div");
       b.className = "thumb-box";
-      b.appendChild(part.canvas);
+      b.appendChild(canvasEl);
       const cap = document.createElement("span");
       cap.textContent = label;
       t.appendChild(b);
@@ -499,35 +584,94 @@
       box.appendChild(t);
     }
 
-    // 結果画面に、切り出した部分を並べる
+    function level(p) {
+      if (p >= 0.5) return "気づかれやすい";
+      if (p >= 0.3) return "やや気づかれるかも";
+      return "気づかれにくい";
+    }
+
+    const ADVICE = {
+      skin: "肌の色が明るく・均一に見えると気づかれやすくなります。ファンデーションは自分の肌より明るすぎない色を選び、薄く重ねてみましょう。",
+      lip: "唇の色が鮮やかだと気づかれやすくなります。色つきリップは控えめな色にするか、ティッシュで軽くおさえてみましょう。",
+      brow: "眉は今回の実験では気づかれにくい部位でした。",
+      eye: "目元は今回の実験では気づかれにくい部位でした。"
+    };
+
+    // 結果画面に、切り出した部分と判定結果を並べる
     function showParts(lm) {
-      const boxes = ["skinImgs", "browImgs", "lipImgs"].map((id) => document.getElementById(id));
-      boxes.forEach((b) => (b.innerHTML = ""));
+      const ids = ["skin", "lip", "brow", "eye"];
+      ids.forEach((k) => { document.getElementById(k + "Imgs").innerHTML = ""; document.getElementById(k + "Pct").textContent = ""; });
+      document.getElementById("advice").innerHTML = "";
       if (!lm) {
-        ["skinNote", "browNote", "lipNote"].forEach((id) => (document.getElementById(id).textContent = "顔が見つかりませんでした"));
+        document.getElementById("score").textContent = "--%";
+        document.getElementById("scoreNote").textContent = "顔が見つかりませんでした";
         return;
       }
       const W = canvas.width;
       const faceW = Math.abs(lm[454].x - lm[234].x) * W; // 顔の横幅（ピクセル）
-      const r = faceW * 0.075; // ほおの円の半径
+      const r = faceW * 0.075; // ほおの円の半径（学習と同じ）
 
-      const skin = [cropRegion(lm, { circle: CHEEK_R, r }), cropRegion(lm, { circle: CHEEK_L, r })];
-      const brow = [cropRegion(lm, { ids: BROW_R }), cropRegion(lm, { ids: BROW_L })];
-      const lip = [cropRegion(lm, { ids: LIPS })];
+      const cheekR = cropRegion(lm, [{ circle: CHEEK_R, r }]);
+      const cheekL = cropRegion(lm, [{ circle: CHEEK_L, r }]);
+      const browR = cropRegion(lm, [{ ids: BROW_R }]);
+      const browL = cropRegion(lm, [{ ids: BROW_L }]);
+      const lidR = cropRegion(lm, [{ ids: LID_R }], [{ ids: BROW_R }]);
+      const lidL = cropRegion(lm, [{ ids: LID_L }], [{ ids: BROW_L }]);
+      const lip = cropRegion(lm, [{ ids: LIPS }]);
 
       // 写真は鏡のように表示しているので、画面の左に「左」、右に「右」が来るように並べる
-      addThumb(boxes[0], skin[1], "左頬");
-      addThumb(boxes[0], skin[0], "右頬");
-      addThumb(boxes[1], brow[1], "左眉");
-      addThumb(boxes[1], brow[0], "右眉");
-      addThumb(boxes[2], lip[0], "唇", true);
+      addThumb(document.getElementById("skinImgs"), cheekL.canvas, "左頬");
+      addThumb(document.getElementById("skinImgs"), cheekR.canvas, "右頬");
+      addThumb(document.getElementById("lipImgs"), lip.canvas, "唇", true);
+      addThumb(document.getElementById("browImgs"), browL.canvas, "左眉");
+      addThumb(document.getElementById("browImgs"), browR.canvas, "右眉");
+      addThumb(document.getElementById("eyeImgs"), lidL.canvas, "左まぶた");
+      addThumb(document.getElementById("eyeImgs"), lidR.canvas, "右まぶた");
 
-      // 今は色の平均を表示するだけ（判定はあとで作る）
-      const avg = (list) => [0, 1, 2].map((k) => Math.round(list.reduce((t, x) => t + x.mean[k], 0) / list.length));
-      const fmt = (m) => `色の平均 R${m[0]} G${m[1]} B${m[2]}`;
-      document.getElementById("skinNote").textContent = fmt(avg(skin));
-      document.getElementById("browNote").textContent = fmt(avg(brow));
-      document.getElementById("lipNote").textContent = fmt(avg(lip));
+      // 特徴量（学習のときと同じ計算）
+      const ch = stats(cheekR.labs.concat(cheekL.labs));
+      const li = stats(lip.labs);
+      const br = stats(browR.labs.concat(browL.labs));
+      const ld = stats(lidR.labs.concat(lidL.labs));
+      const feat = {
+        cheek_L: ch.L, cheek_a: ch.a, cheek_b: ch.b, cheek_Lsd: ch.Lsd,
+        lip_da: li.a - ch.a, lip_dL: li.L - ch.L, lip_C: Math.hypot(li.a, li.b),
+        brow_dL: ch.L - br.L, brow_Lsd: br.Lsd,
+        lid_dL: ch.L - ld.L, lid_dL10: ch.L - ld.L10
+      };
+      console.log("特徴量", feat);
+
+      if (!MODEL) {
+        document.getElementById("score").textContent = "--%";
+        document.getElementById("scoreNote").textContent = "判定モデルを読み込めませんでした";
+        return;
+      }
+      const p = {
+        whole: predict(MODEL.models.whole, feat),
+        skin: predict(MODEL.models.tone, feat),
+        lip: predict(MODEL.models.lip, feat),
+        brow: FIXED.brow,
+        eye: FIXED.eye
+      };
+      const pct = (x) => Math.round(x * 100) + "%";
+      document.getElementById("score").textContent = pct(p.whole);
+      document.getElementById("scoreNote").textContent = level(p.whole);
+      ids.forEach((k) => {
+        document.getElementById(k + "Pct").textContent = pct(p[k]);
+        document.getElementById(k + "Note").textContent = level(p[k]) + (k === "brow" || k === "eye" ? "（実験の結果）" : "");
+      });
+
+      // ワンポイントアドバイス：一番気づかれやすい部位について
+      const worst = ["skin", "lip"].sort((a, b) => p[b] - p[a])[0];
+      const adv = document.getElementById("advice");
+      if (p.whole < 0.3 && p[worst] < 0.3) {
+        adv.innerHTML = "<b>よくできてたね！</b>今のメイクは、他の人に気づかれにくい仕上がりです。";
+      } else {
+        const name = { skin: "肌", lip: "唇" }[worst];
+        adv.innerHTML = "<b>ワンポイントアドバイス（" + name + "）</b>" + ADVICE[worst];
+      }
+      document.getElementById("modelNote").textContent =
+        "判定は予備実験（" + MODEL.trained_on + "）のデータによる暫定版です。";
     }
 
     // ① 「写真を撮る」→ ② カメラ画面
