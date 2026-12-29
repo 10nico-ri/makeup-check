@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>システム名</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: sans-serif;
+      background: #f7f5f0;
+      color: #333;
+    }
+    .screen {
+      min-height: 100vh;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 24px;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+    .screen.active {
+      display: flex;
+    }
+    .btn {
+      width: 100%;
+      max-width: 320px;
+      padding: 16px;
+      font-size: 18px;
+      border: none;
+      border-radius: 12px;
+      background: #f2b705;
+      color: white;
+    }
+    .btn:active {
+      background: #d9a404;
+    }
+    .btn.sub {
+      background: transparent;
+      color: #333;
+      border: 1px solid #ccc;
+    }
+
+    /* ② カメラ画面 */
+    .camera-box {
+      position: relative;
+      width: 100%;
+      max-width: 360px;
+      aspect-ratio: 3 / 4;
+      background: #222;
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    .camera-box video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1); /* 鏡みたいに左右反転 */
+    }
+    .guide {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 60%;
+      height: 55%;
+      transform: translate(-50%, -55%);
+      border: 3px dashed rgba(255, 255, 255, 0.8);
+      border-radius: 50%;
+    }
+    .camera-msg {
+      font-size: 14px;
+      color: #666;
+      margin: 0;
+      text-align: center;
+    }
+
+    /* ⑤ 結果画面 */
+    .result-top {
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      width: 100%;
+      max-width: 360px;
+    }
+    .result-top img {
+      width: 45%;
+      border-radius: 12px;
+    }
+    .score-box {
+      flex: 1;
+      text-align: center;
+    }
+    .score {
+      font-size: 48px;
+      font-weight: bold;
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ① ホーム画面 -->
+  <section class="screen active" id="home">
+    <h1>システム名</h1>
+    <p>メイクの気づかれやすさをチェックします</p>
+    <button class="btn" id="startBtn">写真を撮る</button>
+  </section>
+
+  <!-- ② カメラ画面 -->
+  <section class="screen" id="camera">
+    <div class="camera-box">
+      <video id="video" autoplay playsinline muted></video>
+      <div class="guide"></div>
+    </div>
+    <p class="camera-msg" id="cameraMsg">カメラを起動しています…</p>
+    <button class="btn" id="shutterBtn">撮影する</button>
+    <button class="btn sub" id="cancelBtn">やめる</button>
+  </section>
+
+  <!-- ④ ローディング画面 -->
+  <section class="screen" id="loading">
+    <p>判定中…</p>
+  </section>
+
+  <!-- ⑤ 結果画面 -->
+  <section class="screen" id="result">
+    <div class="result-top">
+      <img id="photo" alt="撮った写真">
+      <div class="score-box">
+        <p>バレ度</p>
+        <p class="score">35%</p>
+      </div>
+    </div>
+    <button class="btn" id="backBtn">ホームに戻る</button>
+  </section>
+
+  <!-- 撮影した写真を一時的に描く場所（画面には出さない） -->
+  <canvas id="canvas" hidden></canvas>
+
+  <script>
+    console.log("スクリプトの読み込みOK");
+
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const photo = document.getElementById("photo");
+    const cameraMsg = document.getElementById("cameraMsg");
+    let stream = null; // カメラの映像
+
+    // 指定した画面だけを表示する
+    function showScreen(id) {
+      document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
+      document.getElementById(id).classList.add("active");
+    }
+
+    // カメラを起動する
+    async function startCamera() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        cameraMsg.textContent = "このブラウザ（または開き方）ではカメラを使えません。Live Serverで開いているか確認してください。";
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user" }, // スマホでは内カメラ
+          audio: false
+        });
+        video.srcObject = stream;
+        cameraMsg.textContent = "点線の中に顔を合わせてください";
+      } catch (err) {
+        cameraMsg.textContent = "カメラを使えませんでした（" + err.name + "）。カメラがあるか、ブラウザでカメラの使用を許可しているか確認してください。";
+        console.log(err);
+      }
+    }
+
+    // カメラを止める
+    function stopCamera() {
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+      }
+    }
+
+    // ① 「写真を撮る」→ ② カメラ画面
+    document.getElementById("startBtn").addEventListener("click", () => {
+      console.log("写真を撮るボタンが押されました");
+      showScreen("camera");
+      startCamera();
+    });
+
+    // ② 「撮影する」→ 写真を保存 → ④ 判定中 → ⑤ 結果
+    document.getElementById("shutterBtn").addEventListener("click", () => {
+      if (!stream) return;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext("2d");
+      ctx.translate(canvas.width, 0); // 画面と同じように左右反転して保存
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0);
+      photo.src = canvas.toDataURL("image/jpeg");
+      stopCamera();
+
+      showScreen("loading");
+      setTimeout(() => {
+        showScreen("result");
+      }, 2000);
+    });
+
+    // ② 「やめる」→ ① ホーム
+    document.getElementById("cancelBtn").addEventListener("click", () => {
+      stopCamera();
+      showScreen("home");
+    });
+
+    // ⑤ 「ホームに戻る」
+    document.getElementById("backBtn").addEventListener("click", () => {
+      showScreen("home");
+    });
+  </script>
+
+</body>
+</html>
