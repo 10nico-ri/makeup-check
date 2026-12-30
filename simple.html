@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>システム名</title>
+  <title>メイクチェッカー</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
@@ -15,8 +15,6 @@
     .screen.active { display: flex; }
     h1 { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: 0.04em; }
     .lead { margin: 0; color: var(--muted); font-size: 14px; }
-    .mark { width: 56px; height: 56px; border-radius: 12px; background: var(--steel); display: grid; place-items: center; }
-    .mark span { width: 26px; height: 32px; border: 3px solid white; border-radius: 50%; display: block; }
     .btn { width: 100%; max-width: 320px; padding: 15px; font-size: 17px; font-family: inherit; font-weight: 500;
       border: none; border-radius: 6px; background: var(--steel); color: white; }
     .btn:active { background: var(--steel-dark); }
@@ -84,11 +82,9 @@
 
   <!-- ① ホーム画面 -->
   <section class="screen active" id="home">
-    <div class="mark"><span></span></div>
-    <h1>システム名</h1>
+    <h1>メイクチェッカー</h1>
     <p class="lead">メイクの気づかれやすさをチェックします</p>
     <button class="btn" id="startBtn">写真を撮る</button>
-    <p class="version">ver.9（シンプル版）</p>
   </section>
 
   <!-- ②③ カメラ画面（顔の位置合わせつき） -->
@@ -128,14 +124,6 @@
       <div class="part">
         <div class="part-imgs" id="lipImgs"></div>
         <div class="part-text"><b>唇 <span class="pct" id="lipPct"></span></b><span class="part-note" id="lipNote"></span></div>
-      </div>
-      <div class="part">
-        <div class="part-imgs" id="browImgs"></div>
-        <div class="part-text"><b>眉 <span class="pct" id="browPct"></span></b><span class="part-note" id="browNote"></span></div>
-      </div>
-      <div class="part">
-        <div class="part-imgs" id="eyeImgs"></div>
-        <div class="part-text"><b>涙袋 <span class="pct" id="eyePct"></span></b><span class="part-note" id="eyeNote"></span></div>
       </div>
     </div>
     <div class="advice" id="advice"></div>
@@ -361,7 +349,6 @@
 
     // 今回の予備実験では、眉と涙袋は段階を上げても「あり」の割合が増えなかったので、
     // 学習モデルは使わず、実験で出た割合（メイクなしの画像と同じくらい）をそのまま表示する
-    const FIXED = { brow: 0.16, eye: 0.22 };
 
     // RGB（0〜255）を、人の見え方に近い色の数値 L*a*b* に変える（Pythonと同じ式）
     function toLab(r, g, b) {
@@ -463,14 +450,12 @@
 
     const ADVICE = {
       skin: "肌の色が明るく・均一に見えると気づかれやすくなります。ファンデーションは自分の肌より明るすぎない色を選び、薄く重ねてみましょう。",
-      lip: "唇の色が鮮やかだと気づかれやすくなります。色つきリップは控えめな色にするか、ティッシュで軽くおさえてみましょう。",
-      brow: "眉は今回の実験では気づかれにくい部位でした。",
-      eye: "涙袋は今回の実験では気づかれにくい部位でした。"
+      lip: "唇の色が鮮やかだと気づかれやすくなります。色つきリップは控えめな色にするか、ティッシュで軽くおさえてみましょう。"
     };
 
     // 結果画面に、切り出した部分と判定結果を並べる
     function showParts(lm) {
-      const ids = ["skin", "lip", "brow", "eye"];
+      const ids = ["skin", "lip"];
       ids.forEach((k) => { document.getElementById(k + "Imgs").innerHTML = ""; document.getElementById(k + "Pct").textContent = ""; });
       document.getElementById("advice").innerHTML = "";
       if (!lm) {
@@ -494,10 +479,7 @@
       addThumb(document.getElementById("skinImgs"), cheekL.canvas, "左頬");
       addThumb(document.getElementById("skinImgs"), cheekR.canvas, "右頬");
       addThumb(document.getElementById("lipImgs"), lip.canvas, "唇", true);
-      addThumb(document.getElementById("browImgs"), browL.canvas, "左眉");
-      addThumb(document.getElementById("browImgs"), browR.canvas, "右眉");
-      addThumb(document.getElementById("eyeImgs"), undL.canvas, "左涙袋");
-      addThumb(document.getElementById("eyeImgs"), undR.canvas, "右涙袋");
+      // 眉・涙袋は画面には出さない（全顔モデルの計算にだけ使う）
 
       // 特徴量（学習のときと同じ計算）
       const ch = stats(cheekR.labs.concat(cheekL.labs));
@@ -520,22 +502,23 @@
       const p = {
         whole: predict(MODEL.models.whole, feat),
         skin: predict(MODEL.models.tone, feat),
-        lip: predict(MODEL.models.lip, feat),
-        brow: FIXED.brow,
-        eye: FIXED.eye
+        lip: predict(MODEL.models.lip, feat)
       };
       const pct = (x) => Math.round(x * 100) + "%";
-      document.getElementById("score").textContent = pct(p.whole);
-      document.getElementById("scoreNote").textContent = level(p.whole);
+      // 総合＝「全顔モデル」と「一番高い部位（肌・唇）」の大きいほう
+      // （眉・涙袋は実験結果の固定値なので、総合には入れない）
+      p.total = Math.max(p.whole, p.skin, p.lip);
+      document.getElementById("score").textContent = pct(p.total);
+      document.getElementById("scoreNote").textContent = level(p.total);
       ids.forEach((k) => {
         document.getElementById(k + "Pct").textContent = pct(p[k]);
-        document.getElementById(k + "Note").textContent = level(p[k]) + (k === "brow" || k === "eye" ? "（実験の結果）" : "");
+        document.getElementById(k + "Note").textContent = level(p[k]);
       });
 
       // ワンポイントアドバイス：一番気づかれやすい部位について
       const worst = ["skin", "lip"].sort((a, b) => p[b] - p[a])[0];
       const adv = document.getElementById("advice");
-      const good = p.whole < 0.3 && p[worst] < 0.3;
+      const good = p.total < 0.3;
       adv.className = "advice" + (good ? " good" : "");
       if (good) {
         adv.innerHTML = '<span class="advice-icon"></span><div><b>よくできてたね！</b>今のメイクは、他の人に気づかれにくい仕上がりです。</div>';
